@@ -2,6 +2,7 @@
      total reads "1000+" and asks for the exact count when clicked. -->
 <template>
   <div
+    ref="footer"
     class="flex shrink-0 items-center justify-between gap-2 border-t border-outline-gray-1 py-2"
   >
     <div class="flex items-center gap-2">
@@ -35,12 +36,14 @@
 </template>
 
 <script setup>
+import { useCallPillBand } from '@/composables/callPill'
 import { Button, Skeleton, TabButtons, Tooltip } from 'frappe-ui'
+import { computed, useTemplateRef } from 'vue'
 
-const PAGE_SIZES = [20, 50, 100, 500]
-
-defineProps({
+const props = defineProps({
   pageSize: { type: Number, default: 20 },
+  // the page sizes offered; a Cards view stops at 100
+  pageSizes: { type: Array, default: () => [20, 50, 100, 500] },
   rowCount: { type: Number, default: 0 },
   totalCount: { type: Number, default: 0 },
   // the total is a floor: more records match than were counted
@@ -51,8 +54,10 @@ defineProps({
 
 const emit = defineEmits(['loadMore', 'pageSize', 'count'])
 
-const pageSizeTabs = PAGE_SIZES.map((size) => ({
-  label: String(size),
-  value: size,
-}))
+// a minimized call's pill rises above Load More and the page sizes
+useCallPillBand(useTemplateRef('footer'), true)
+
+const pageSizeTabs = computed(() =>
+  props.pageSizes.map((size) => ({ label: String(size), value: size })),
+)
 </script>

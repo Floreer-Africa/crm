@@ -1,14 +1,14 @@
 # Copyright (c) 2024, Frappe Technologies Pvt. Ltd. and contributors
 # For license information, please see license.txt
 
-import json
-
 import frappe
 from frappe import _
 from frappe.custom.doctype.property_setter.property_setter import delete_property_setter, make_property_setter
 from frappe.model.document import Document
 
-from crm.demo.api import create_demo_data
+from crm.demo.data import DEMO_DISCARDED_KEY, create_demo_data
+from crm.form_layout.app_layout import PANEL_PARTS
+from crm.form_layout.site_layout import delete_shipped_site_layouts, get_layout, set_site_layout
 from crm.install import after_install
 
 
@@ -44,16 +44,32 @@ class FCRMSettings(Document):
 		service_provider: DF.Literal[
 			"frankfurter.app", "fawazahmed-exchange-api", "exchangerate.host", "exchangerate-api"
 		]
+		setup_completed: DF.Check
+		setup_draft: DF.JSON | None
+		setup_flow_session: DF.Data | None
+		setup_mode: DF.Literal["", "flow", "guided"]
+		setup_started_on: DF.Datetime | None
+		setup_steps: DF.JSON | None
 		sla_min_call_seconds: DF.Int
 		update_timestamp_on_new_communication: DF.Check
 	# end: auto-generated types
 
-	@frappe.whitelist()
+	@frappe.whitelist(methods=["POST"])
 	def restore_defaults(self, force: bool = False):
+		"""Recreate CRM's default settings, layouts and dashboard.
+
+		force: also drop the site's own copy of each layout an app file ships.
+		"""
+		frappe.only_for("System Manager")
+		if force:
+			delete_shipped_site_layouts()
 		after_install(force)
 
-	@frappe.whitelist()
+	@frappe.whitelist(methods=["POST"])
 	def restore_demo_data(self):
+		"""Create the demo records again, even after they were discarded."""
+		frappe.only_for("System Manager")
+		frappe.db.set_default(DEMO_DISCARDED_KEY, None)
 		create_demo_data()
 
 	def validate(self):
@@ -61,6 +77,12 @@ class FCRMSettings(Document):
 		self.validate_submenus()
 		self.setup_forecasting()
 		self.make_currency_read_only()
+		self.clear_setup_draft()
+
+	def clear_setup_draft(self):
+		"""A finished setup keeps no draft, also when guided Setup finishes it by saving this document."""
+		if self.setup_completed and self.has_value_changed("setup_completed"):
+			self.setup_draft = None
 
 	def do_not_allow_to_delete_if_standard(self):
 		if not self.has_value_changed("dropdown_items"):
@@ -98,6 +120,7 @@ class FCRMSettings(Document):
 		if self.has_value_changed("enable_forecasting"):
 			if not self.enable_forecasting:
 				self.remove_forecasting_section("Side Panel")
+				self.remove_forecasting_section("Inbox Panel")
 				self.remove_forecasting_section("Quick Entry")
 				delete_property_setter(
 					"CRM Deal",
@@ -111,6 +134,7 @@ class FCRMSettings(Document):
 				)
 			else:
 				self.add_forecasting_section("Side Panel")
+				self.add_forecasting_section("Inbox Panel")
 				self.add_forecasting_section("Quick Entry")
 				make_property_setter(
 					"CRM Deal",
@@ -138,11 +162,9 @@ class FCRMSettings(Document):
 			)
 
 	def add_forecasting_section(self, layout_type):
-		layout_name = f"CRM Deal-{layout_type}"
-		if not frappe.db.exists("CRM Fields Layout", layout_name):
+		layout = get_layout("CRM Deal", layout_type)
+		if not layout:
 			return
-		doc = frappe.get_doc("CRM Fields Layout", layout_name)
-		layout = json.loads(doc.layout) if doc.layout else []
 		# layout is either a plain list of sections or a list of tabs with sections
 		has_tabs = any("sections" in item for item in layout)
 		sections = layout[-1].setdefault("sections", []) if has_tabs else layout
@@ -167,18 +189,19 @@ class FCRMSettings(Document):
 		if not fields:
 			return
 
-		if layout_type == "Side Panel":
+		if layout_type in PANEL_PARTS:
 			new_section = {
 				"name": "forecasted_sales_section",
 				"label": "Forecasted Sales",
 				"opened": True,
 				"columns": [{"name": "forecasted_sales_column", "fields": fields}],
 			}
-			# Insert after contacts_section if it's the first section, else insert at the beginning
-			if sections and sections[0].get("name") == "contacts_section":
-				sections.insert(1, new_section)
-			else:
-				sections.insert(0, new_section)
+			# below the top entries with no columns: contacts_section, or the Inbox Panel's top blocks
+			top = next(
+				(index for index, section in enumerate(sections) if section.get("columns") is not None),
+				len(sections),
+			)
+			sections.insert(top, new_section)
 		else:
 			# one column per field so they render in a single row
 			new_section = {
@@ -187,15 +210,12 @@ class FCRMSettings(Document):
 			}
 			sections.append(new_section)
 
-		doc.layout = json.dumps(layout)
-		doc.save(ignore_permissions=True)
+		set_site_layout("CRM Deal", layout_type, layout, ignore_permissions=True)
 
 	def remove_forecasting_section(self, layout_type):
-		layout_name = f"CRM Deal-{layout_type}"
-		if not frappe.db.exists("CRM Fields Layout", layout_name):
+		layout = get_layout("CRM Deal", layout_type)
+		if not layout:
 			return
-		doc = frappe.get_doc("CRM Fields Layout", layout_name)
-		layout = json.loads(doc.layout) if doc.layout else []
 		has_tabs = any("sections" in item for item in layout)
 		if has_tabs:
 			for tab in layout:
@@ -206,8 +226,7 @@ class FCRMSettings(Document):
 				]
 		else:
 			layout = [section for section in layout if section.get("name") != "forecasted_sales_section"]
-		doc.layout = json.dumps(layout)
-		doc.save(ignore_permissions=True)
+		set_site_layout("CRM Deal", layout_type, layout, ignore_permissions=True)
 
 
 def is_in_valid_submenu(item, keys, standard_parents):
@@ -249,36 +268,3 @@ def sync_table(key, hook):
 	crm_settings.set(key, items)
 
 	crm_settings.save()
-
-
-def create_forecasting_script():
-	if not frappe.db.exists("CRM Form Script", "Forecasting Script"):
-		script = get_forecasting_script()
-		frappe.get_doc(
-			{
-				"doctype": "CRM Form Script",
-				"name": "Forecasting Script",
-				"dt": "CRM Deal",
-				"view": "Form",
-				"script": script,
-				"enabled": 1,
-				"is_standard": 1,
-			}
-		).insert()
-
-
-def get_forecasting_script():
-	return """class CRMDeal {
-    async status() {
-        await this.doc.trigger('updateProbability')
-    }
-    async updateProbability() {
-        let status = await call("frappe.client.get_value", {
-            doctype: "CRM Deal Status",
-            fieldname: "probability",
-            filters: { name: this.doc.status },
-        })
-
-        this.doc.probability = status.probability
-    }
-}"""

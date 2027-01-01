@@ -19,7 +19,7 @@
             v-model="view.label"
             size="md"
             type="text"
-            :placeholder="__('My Open Deals')"
+            :placeholder="namePlaceholder || __('My Open Deals')"
           />
         </div>
         <div>
@@ -72,6 +72,7 @@
 <script setup>
 import { IconPicker } from 'frappe-ui/experimental'
 import { isEmoji } from '@/utils'
+import { getSaveViewArgs } from '@/utils/genericListView'
 import { call } from 'frappe-ui'
 import { ref, computed, watch, nextTick } from 'vue'
 
@@ -81,6 +82,8 @@ const props = defineProps({
     type: Object,
     default: () => ({ afterCreate: () => {}, afterUpdate: () => {} }),
   },
+  /** An example view name for this list. */
+  namePlaceholder: { type: String, default: '' },
 })
 
 const show = defineModel({ type: Boolean })
@@ -115,20 +118,24 @@ const _view = ref({
   rows: '',
 })
 
+// a new view takes the list's settings, or a duplicated view's
 async function create() {
-  view.value.doctype = props.doctype
-  let v = await call(
-    'crm.fcrm.doctype.crm_view_settings.crm_view_settings.create',
-    { view: view.value },
-  )
+  const created = await call('crm.api.lists.save_view', {
+    ...getSaveViewArgs(view.value),
+    doctype: props.doctype,
+  })
   show.value = false
-  props.options.afterCreate?.(v)
+  props.options.afterCreate?.(created)
 }
 
+// the dialog edits only the label and the icon
 async function update() {
-  view.value.doctype = props.doctype
-  await call('crm.fcrm.doctype.crm_view_settings.crm_view_settings.update', {
-    view: view.value,
+  const { name, label, icon } = view.value
+  await call('crm.api.lists.save_view', {
+    doctype: props.doctype,
+    name,
+    label,
+    icon,
   })
   show.value = false
   props.options.afterUpdate?.(view.value)
