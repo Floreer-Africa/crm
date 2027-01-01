@@ -7,25 +7,31 @@ import KanbanIcon from '@/components/Icons/KanbanIcon.vue'
 import ListIcon from '@/components/Icons/ListIcon.vue'
 import PinIcon from '@/components/Icons/PinIcon.vue'
 import UnpinIcon from '@/components/Icons/UnpinIcon.vue'
+import { getDefaultViewType } from '@/pageFiles/views'
 import { globalStore } from '@/stores/global'
 import { usersStore } from '@/stores/users'
 import { viewsStore } from '@/stores/views'
 import { isEmoji } from '@/utils'
 import { getDoctypeRoute } from '@/utils/doctypeRoutes'
+import { INBOX_VIEW_DOCTYPE, getInboxViewRoute } from '@/utils/inbox'
 import { call } from 'frappe-ui'
-import { computed, h, markRaw, reactive } from 'vue'
+import { computed, h, markRaw, reactive, toValue } from 'vue'
 import { useRouter } from 'vue-router'
 
-const SETTINGS = 'crm.fcrm.doctype.crm_view_settings.crm_view_settings'
 const VIEW_TYPES = {
   list: { label: 'List', icon: markRaw(ListIcon) },
   group_by: { label: 'Group By', icon: markRaw(GroupByIcon) },
   kanban: { label: 'Kanban', icon: markRaw(KanbanIcon) },
+  cards: {
+    label: 'Cards',
+    icon: () => h(Icon, { icon: 'lucide-layout-grid', class: 'h-4 w-4' }),
+  },
 }
 
 /**
  * The view crumb's dropdown for a generic doctype: the view types, the saved
- * views, and each view's acts, which call the CRM View Settings methods.
+ * views, and each view's acts, which call the crm.api.lists view methods.
+ * `viewName`, the open view, may be a getter (the sidebar's menus follow the route).
  */
 export function useGenericViewMenu({
   doctype,
@@ -45,7 +51,7 @@ export function useGenericViewMenu({
   )
 
   const currentView = computed(() => {
-    const saved = viewName ? view.savedView.value : null
+    const saved = toValue(viewName) ? view.savedView.value : null
     const type = VIEW_TYPES[viewType]
     return {
       name: saved?.name || viewType,
@@ -75,7 +81,7 @@ export function useGenericViewMenu({
       name: type,
       label: __(VIEW_TYPES[type].label),
       icon: VIEW_TYPES[type].icon,
-      selected: !viewName && type === viewType,
+      selected: !toValue(viewName) && type === viewType,
       isDefault: isDefault(store.getView(null, type, doctype), type),
       onClick: () => open(type),
     }))
@@ -86,7 +92,7 @@ export function useGenericViewMenu({
       name: v.name,
       label: __(v.label),
       icon: getIcon(v),
-      selected: v.name == viewName,
+      selected: v.name == toValue(viewName),
       isDefault: isDefault(v),
       onClick: () => open(v.type || 'list', v.name),
     })
@@ -103,10 +109,15 @@ export function useGenericViewMenu({
       .filter((group) => group.options.length)
   }
 
+  // with no default of the user's, the doctype's own (views.json), else List
   function isDefault(v, type) {
     const doctypeDefault = store.getDoctypeDefaultView(doctype)
     if (v?.is_default) return true
-    return type === 'list' && !doctypeDefault && !standardDefault()
+    return (
+      type === getDefaultViewType(doctype) &&
+      !doctypeDefault &&
+      !standardDefault()
+    )
   }
 
   function standardDefault() {
@@ -116,6 +127,9 @@ export function useGenericViewMenu({
   }
 
   function open(type, name) {
+    // the Inbox's views open the Inbox page, not a list of its items
+    if (doctype === INBOX_VIEW_DOCTYPE)
+      return router.push(getInboxViewRoute(name && store.getView(name)))
     router.push(getDoctypeRoute(doctype, null, { viewType: type, view: name }))
   }
 
@@ -150,9 +164,9 @@ export function useGenericViewMenu({
           () => h(CheckIcon, { class: 'h-4 w-4' }),
           () => {
             close()
-            run('set_as_default', {
+            run('set_default_view', {
               name: isStandard ? null : saved.name,
-              type: saved.type,
+              view_type: saved.type,
               doctype,
             })
           },
@@ -178,7 +192,12 @@ export function useGenericViewMenu({
         act(
           saved.pinned ? 'Unpin View' : 'Pin View',
           () => h(PinOrUnpin, { class: 'h-4 w-4' }),
-          () => run('pin', { name: saved.name, value: !saved.pinned }),
+          () =>
+            run('save_view', {
+              doctype,
+              name: saved.name,
+              is_pinned: !saved.pinned,
+            }),
         ),
       )
     }
@@ -187,7 +206,14 @@ export function useGenericViewMenu({
         act(
           saved.public ? 'Make Private' : 'Make Public',
           saved.public ? 'lucide-lock' : 'lucide-unlock',
-          () => run('public', { name: saved.name, value: !saved.public }),
+          // a view made public or private is unpinned
+          () =>
+            run('save_view', {
+              doctype,
+              name: saved.name,
+              is_public: !saved.public,
+              is_pinned: false,
+            }),
         ),
       )
     }
@@ -201,8 +227,16 @@ export function useGenericViewMenu({
     ]
   }
 
+  /** A saved view's acts, as its row in the dropdown offers them. */
+  function savedViewActions(name, close) {
+    return viewActions(
+      { name, isDefault: isDefault(store.getView(name)) },
+      close,
+    )
+  }
+
   async function run(method, args) {
-    await call(`${SETTINGS}.${method}`, args)
+    await call(`crm.api.lists.${method}`, args)
     await store.reload()
   }
 
@@ -218,8 +252,8 @@ export function useGenericViewMenu({
           theme: 'red',
           onClick: async ({ close }) => {
             close()
-            await run('delete', { name: saved.name })
-            if (saved.name == viewName) open('list')
+            await run('delete_view', { name: saved.name })
+            if (saved.name == toValue(viewName)) open('list')
           },
         },
       ],
@@ -228,7 +262,7 @@ export function useGenericViewMenu({
 
   function createView() {
     openModal(
-      { ...view.getNewViewPayload(), name: '', label: '', icon: '' },
+      { ...view.getViewPayload(), name: '', label: '', icon: '' },
       'create',
     )
   }
@@ -250,10 +284,25 @@ export function useGenericViewMenu({
     viewsDropdownOptions,
     currentView,
     viewActions,
+    savedViewActions,
     modified: view.isModified,
   })
 
   return { menu, viewModal, modalOptions, createView }
+}
+
+/**
+ * The crumb of a list view a record was opened from, labelled as the list's
+ * own crumb is; null for a view of another doctype or one the user cannot see.
+ */
+export function getViewCrumb(doctype, { viewType, view }) {
+  const saved = view ? viewsStore().getView(view) : null
+  if ((view && saved?.dt !== doctype) || !VIEW_TYPES[viewType]) return null
+  return {
+    label: __(saved?.label || VIEW_TYPES[viewType].label),
+    icon: saved ? getIcon(saved) : VIEW_TYPES[viewType].icon,
+    route: getDoctypeRoute(doctype, null, { viewType, view }),
+  }
 }
 
 function getIcon(v) {

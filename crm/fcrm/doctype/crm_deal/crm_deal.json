@@ -97,7 +97,8 @@
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "Organization",
-   "options": "CRM Organization"
+   "options": "CRM Organization",
+   "search_index": 1
   },
   {
    "fieldname": "probability",
@@ -127,7 +128,8 @@
    "fieldname": "lead",
    "fieldtype": "Link",
    "label": "Lead",
-   "options": "CRM Lead"
+   "options": "CRM Lead",
+   "search_index": 1
   },
   {
    "fieldname": "deal_owner",
@@ -547,11 +549,13 @@
    "label": "Lost Details"
   },
   {
+   "description": "The organization's logo, or a company logo discovered by Domain Enrichment.",
+   "fetch_from": "organization.organization_logo",
+   "fetch_if_empty": 1,
    "fieldname": "organization_logo",
    "fieldtype": "Attach Image",
    "label": "Organization Logo",
-   "no_copy": 1,
-   "description": "Company logo discovered by Domain Enrichment."
+   "no_copy": 1
   },
   {
    "fieldname": "company_description",
@@ -583,9 +587,10 @@
   }
  ],
  "grid_page_length": 50,
+ "image_field": "organization_logo",
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-06 19:55:17.271845",
+ "modified": "2026-12-21 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "FCRM",
  "name": "CRM Deal",
@@ -632,7 +637,7 @@
   }
  ],
  "row_format": "Dynamic",
- "show_title_field_in_link": 0,
+ "show_title_field_in_link": 1,
  "sort_field": "modified",
  "sort_order": "DESC",
  "states": [],

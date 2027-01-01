@@ -14,14 +14,23 @@ import ScriptedField from './ScriptedField.vue'
 import TableField from './TableField.vue'
 import UserField from './UserField.vue'
 
+/* A record page's Details: no card, the tab strip a sticky full-width row, sections split by lines only. */
+export const FLAT_FORM_CLASS = [
+  '!rounded-none !border-0',
+  "[&_[role='tablist']]:sticky [&_[role='tablist']]:top-0 [&_[role='tablist']]:z-10 [&_[role='tablist']]:bg-surface-base [&_[role='tablist']]:min-h-[45px] [&_[role='tablist']]:gap-7.5 [&_[role='tablist']]:px-5 [&_[role='tablist']]:border-b",
+  '[&_.sections]:!my-0 [&_.sections]:mx-auto [&_.sections]:w-full [&_.sections]:max-w-3xl [&_.sections]:px-5 [&_.sections]:py-6',
+  '[&_.section-header]:!px-0 [&_.section-body]:!px-0 [&_.section-description]:!px-0',
+].join(' ')
+
 // the fieldtypes a script's `create`, `link` and `edit` act on
 const LINK_FIELDTYPES = ['Link', 'Dynamic Link', 'Table MultiSelect']
 
 /**
  * CRM Fields Layout tabs as the kit's `FormLayout` schema, for Details, a form in
  * a dialog or a grid row. A script's tab and section properties (`hidden`,
- * `label`, `opened`, keyed by the tab's or section's name) apply, and each field
- * becomes a node through `formNode` with `context`.
+ * `label`, `opened`, keyed by the tab's or section's name) apply, a script's
+ * `hidden` winning over the section's `depends_on`, which the kit resolves
+ * against the doc; each field becomes a node through `formNode` with `context`.
  */
 export function toFormLayout(tabs = [], context) {
   const overrides = context.containerOverrides || {}
@@ -30,7 +39,7 @@ export function toFormLayout(tabs = [], context) {
     label: tab.label,
     override: tabOverride(overrides[tab.name]),
     sections: (tab.sections || []).map((section) =>
-      toSection({ ...section, ...overrides[section.name] }, context),
+      toSection(withScript(section, overrides[section.name]), context),
     ),
   }))
 }
@@ -39,6 +48,11 @@ function tabOverride(script) {
   if (!script) return undefined
   const { hidden, label } = script
   return { hidden, label }
+}
+
+function withScript(section, script) {
+  if (script?.hidden === undefined) return { ...section, ...script }
+  return { ...section, ...script, depends_on: '' }
 }
 
 function toSection(section, context) {
@@ -50,6 +64,8 @@ function toSection(section, context) {
     collapsible: section.collapsible,
     opened: section.opened,
     hidden: Boolean(section.hidden),
+    // the layout editor's preview draws every section, as it draws every field
+    dependsOn: context.preview ? undefined : section.depends_on || undefined,
     columns: (section.columns || []).map((column) => ({
       name: column.name,
       label: column.label,

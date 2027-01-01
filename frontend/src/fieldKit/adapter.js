@@ -6,13 +6,14 @@ import {
   LinkTitlesKey,
   RecordLinkKey,
 } from '@framework/ui/FormLayout'
+import * as fields from '@framework/ui/fields'
 import {
   DocKey,
   FieldActionsKey,
   FieldErrorsKey,
   UpdateKey,
 } from '@framework/ui/fields'
-import { createDocument, showCreateDocumentModal } from '@/composables/document'
+import { createDocument } from '@/composables/document'
 import { useFieldActions } from '@/composables/fieldActions'
 import { hasCreatePermission } from '@/data/permission'
 import { getDoctypeRoute } from '@/utils/doctypeRoutes'
@@ -31,7 +32,8 @@ import './fieldTypes'
  * runs even when the cell's old value looks the same: the kit's cells commit
  * only on a change. A row a Table's grid adds (`tableOf` gives a fieldname's
  * docfield) gets CRM's row fields before `onRowAdd`; the rows a delete took out
- * go to `onRowRemove` together. `formDoc` is the record for a `FormLayout`.
+ * go to `onRowRemove` together. `fieldsOf` gives the doctype's docfields, whose labels a
+ * Dynamic Link names its type field by. `formDoc` is the record for a `FormLayout`.
  */
 export function provideFieldKit({
   document,
@@ -41,6 +43,7 @@ export function provideFieldKit({
   onRowAdd,
   onRowRemove,
   tableOf,
+  fieldsOf,
 }) {
   const doc = computed(() => document.doc || {})
   const isTable = (fieldname) => tableOf?.(fieldname)?.fieldtype === 'Table'
@@ -79,6 +82,13 @@ export function provideFieldKit({
       ...scriptErrors(document.fieldPropertyOverrides),
     })),
   )
+  // TODO: provide it always once CRM's frappe pin has FieldLabelKey
+  if (fields.FieldLabelKey)
+    provide(
+      fields.FieldLabelKey,
+      (fieldname) =>
+        fieldsOf?.()?.find((field) => field.fieldname === fieldname)?.label,
+    )
   provide(CreateRecordKey, quickEntry)
   provide(RecordLinkKey, useRecordPages())
   provide(FieldActionsKey, useFieldActions())
@@ -223,17 +233,13 @@ export function scriptErrors(overrides = {}) {
 
 /** Create in a Link opens CRM's quick entry; it resolves with the saved record, or null when closed. */
 const quickEntry = {
-  open: (doctype, { values }) =>
-    new Promise((resolve) => {
-      const close = (saved = null) => {
-        stop()
-        resolve(saved)
-      }
-      const stop = watch(showCreateDocumentModal, (open) => open || close())
-      createDocument(doctype, values, null, (saved) => close(saved || null))
-        // ERPNext's Item page stands in for a CRM Product, so no dialog opens
-        .then(() => showCreateDocumentModal.value || close())
-    }),
+  // the create form's promise settles once it closes; ERPNext's Item page
+  // stands in for a CRM Product, so no form opens
+  open: async (doctype, { values }) => {
+    let saved = null
+    await createDocument(doctype, values, null, (doc) => (saved = doc || null))
+    return saved
+  },
   useRight: (doctype) =>
     computed(() => {
       const target = toValue(doctype)

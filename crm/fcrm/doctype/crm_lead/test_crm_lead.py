@@ -6,6 +6,7 @@ from unittest.mock import patch
 import frappe
 from frappe.cache_manager import clear_doctype_map
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+from frappe.desk.doctype.tag.tag import add_tag
 from frappe.desk.form.assign_to import add as assign_add
 from frappe.desk.form.assign_to import remove as assign_remove
 from frappe.tests import IntegrationTestCase
@@ -47,6 +48,20 @@ class TestCRMLead(IntegrationTestCase):
 		self.assertEqual(lead.last_name, "Doe")
 		self.assertEqual(lead.email, "john.doe@example.com")
 		self.assertEqual(lead.lead_name, "John Doe")
+
+	def test_new_lead_starts_in_first_open_status(self):
+		frappe.db.set_value("CRM Lead Status", {"type": "Open"}, "position", 10)
+		frappe.get_doc(doctype="CRM Lead Status", lead_status="Inbox", type="Open", position=1).insert()
+		# a tie on position goes to the older status
+		frappe.get_doc(doctype="CRM Lead Status", lead_status="Walk-in", type="Open", position=1).insert()
+
+		self.assertEqual(create_lead(first_name="Ada").status, "Inbox")
+		self.assertEqual(create_lead(first_name="Bea", status="New").status, "New")
+
+	def test_new_lead_falls_back_to_new_without_open_status(self):
+		frappe.db.set_value("CRM Lead Status", {"type": "Open"}, "type", "Ongoing")
+
+		self.assertEqual(create_lead(first_name="Ada").status, "New")
 
 	def test_lead_name_with_salutation(self):
 		"""Test lead name generation with salutation"""
@@ -461,6 +476,16 @@ class TestCRMLead(IntegrationTestCase):
 				lead.reload()
 				self.assertFalse(lead.converted)
 
+	def test_cannot_convert_lead_twice(self):
+		"""A converted lead refuses another conversion unless asked to create one."""
+		lead = create_lead(first_name="Twice")
+		deal = convert_to_deal(lead=lead.name)
+
+		with self.assertRaisesRegex(frappe.ValidationError, "already converted"):
+			convert_to_deal(lead=lead.name)
+		self.assertEqual(convert_to_deal(lead=lead.name, if_converted="Return Existing"), deal)
+		self.assertEqual(frappe.db.count("CRM Deal", {"lead": lead.name}), 1)
+
 	def test_convert_to_deal_api_with_existing_records(self):
 		"""Test convert_to_deal API with existing contact and organization parameters"""
 		# Create existing contact
@@ -582,6 +607,19 @@ class TestCRMLead(IntegrationTestCase):
 		self.assertIn("Administrator", deal_assignees)
 		self.assertIn("crm.user1@example.com", deal_assignees)
 
+	def test_tags_copied_to_deal_on_conversion(self):
+		lead = create_lead(first_name="Tagged")
+		add_tag("priority", "CRM Lead", lead.name)
+		add_tag("trade-show", "CRM Lead", lead.name)
+
+		deal_name = lead.convert_to_deal()
+
+		self.assertEqual(frappe.db.get_value("CRM Deal", deal_name, "_user_tags"), "priority,trade-show")
+		tagged = frappe.get_all(
+			"Tag Link", filters={"document_type": "CRM Deal", "document_name": deal_name}, pluck="tag"
+		)
+		self.assertEqual(set(tagged), {"priority", "trade-show"})
+
 	def test_deal_owner_kept_on_conversion_with_co_assignees(self):
 		"""Transferring co-assignees must not take ownership of the converted deal."""
 		lead = create_lead(first_name="KeepOwner", lead_owner="crm.user1@example.com")
@@ -633,13 +671,10 @@ class TestCRMLead(IntegrationTestCase):
 
 	def test_negative_currency_fields_rejected(self):
 		"""Test that Currency fields reject negative values"""
-		for fieldname in ("annual_revenue", "total", "net_total"):
-			with self.subTest(fieldname=fieldname), self.assertRaises(frappe.NonNegativeError):
-				create_lead(
-					first_name="Negative",
-					email=f"negative.{fieldname}@example.com",
-					**{fieldname: -100},
-				)
+		with self.assertRaises(frappe.NonNegativeError):
+			create_lead(first_name="Negative", email="negative.revenue@example.com", annual_revenue=-100)
+		with self.assertRaises(frappe.NonNegativeError):
+			create_lead(first_name="Negative", products=[{"product_name": "Refund", "qty": 1, "rate": -100}])
 
 	def test_unique_email_rejects_duplicates(self):
 		"""A Unique field set via Customize Form is enforced even when the DB index stays non-unique"""
@@ -689,6 +724,45 @@ class TestCRMLead(IntegrationTestCase):
 		self.assertEqual(log[0].from_type, "Ongoing")
 		self.assertEqual(log[0].to_type, "On Hold")
 		self.assertEqual(log[1].from_type, "On Hold")
+
+	def test_product_totals_from_rows(self):
+		lead = create_lead(
+			first_name="Products",
+			products=[
+				{"product_name": "Widget", "qty": 2, "rate": 100},
+				{"product_name": "Gadget", "qty": 1, "rate": 50, "discount_percentage": 10},
+			],
+		)
+
+		self.assertEqual((lead.total, lead.net_total), (250, 245))
+		stored = frappe.db.get_value("CRM Lead", lead.name, ["total", "net_total"], as_dict=True)
+		self.assertEqual((stored.total, stored.net_total), (250, 245))
+
+	def test_products_and_totals_copied_to_deal(self):
+		lead = create_lead(
+			first_name="Products",
+			email="products@example.com",
+			products=[{"product_name": "Widget", "qty": 2, "rate": 100, "discount_percentage": 10}],
+		)
+
+		deal = frappe.get_doc("CRM Deal", lead.convert_to_deal())
+
+		self.assertEqual(
+			[(row.product_name, row.amount, row.net_amount) for row in deal.products], [("Widget", 200, 180)]
+		)
+		self.assertEqual((deal.total, deal.net_total), (200, 180))
+		self.assertEqual(len(frappe.get_doc("CRM Lead", lead.name).products), 1)
+
+	def test_lead_owner_cannot_be_same_as_email_with_a_generated_user_id(self):
+		from frappe.core.doctype.user.test_user import test_user
+
+		with (
+			test_user(roles=["Sales User"], generated_id=True) as owner,
+			self.assertRaises(frappe.ValidationError) as context,
+		):
+			create_lead(first_name="Test", email=owner.email, lead_owner=owner.name)
+
+		self.assertIn("Lead Owner cannot be same as the Lead Email Address", str(context.exception))
 
 
 def create_lead(**kwargs):
